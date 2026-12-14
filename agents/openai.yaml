@@ -1,0 +1,4 @@
+interface:
+  display_name: "机器人 Harness 迭代实验"
+  short_description: "用配对仿真和历史回放测试机械臂工具修改，记录适用范围与反例"
+  default_prompt: "用 $iterate-robot-harness 在 Sawyer 仿真里提出并验证一次工具修改，汇报对照结果与退化样本。"
