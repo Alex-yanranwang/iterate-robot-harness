@@ -49,9 +49,18 @@ def state(folder, arm, backend):
             raise ValueError(f"历史版本断链，请核对 {path}")
         if item["decision"] == "provisional_candidate":
             parent = item["proposal"]["rules"]
-        previous.append({k: item[k] for k in (
-            "round", "proposal", "decision", "metrics", "first_counterexamples", "new_episodes")})
+        previous.append(summary(item))
     return parent, previous
+
+
+def summary(item):
+    keys = ("round", "proposal", "decision", "metrics", "first_counterexamples", "new_episodes")
+    brief = {k: item[k] for k in keys}
+    if item.get("confirmation"):
+        check = item["confirmation"]
+        brief["development_check"] = {k: check[k] for k in
+                                      ("decision", "metrics", "first_counterexamples")}
+    return brief
 
 
 def context(arm, backend, parent, previous, samples):
@@ -70,25 +79,34 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def ask(info):
-    url = os.getenv("HARNESS_CHAT_URL", "").strip()
-    model = os.getenv("HARNESS_MODEL", "").strip()
+def endpoint(vision=False):
+    separate = vision and bool(os.getenv("HARNESS_VISION_URL", "").strip())
+    url = os.getenv("HARNESS_VISION_URL" if separate else "HARNESS_CHAT_URL", "").strip()
+    model = os.getenv("HARNESS_VISION_MODEL" if vision else "HARNESS_MODEL", "").strip()
     parsed = urllib.parse.urlsplit(url)
     if (parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username
-            or parsed.password or not model):
-        raise ValueError("请设置 HARNESS_CHAT_URL 为内网完整对话端点，并设置 HARNESS_MODEL")
-    prompt = (ROOT / "references" / "proposer.md").read_text(encoding="utf-8")
+            or parsed.password or parsed.fragment or not model):
+        raise ValueError("请检查内网完整对话端点与部署的模型 ID")
+    key = os.getenv("HARNESS_VISION_API_KEY" if separate else "HARNESS_API_KEY")
+    return url, model, key
+
+
+def chat(prompt, info, timeout=180, image=None):
+    url, model, key = endpoint(image is not None)
+    content = dump(info)
+    if image is not None:
+        content = [{"type": "text", "text": content},
+                   {"type": "image_url", "image_url": {"url": image}}]
     payload = {"model": model, "stream": False, "messages": [
-        {"role": "system", "content": prompt}, {"role": "user", "content": dump(info)}]}
+        {"role": "system", "content": prompt}, {"role": "user", "content": content}]}
     headers = {"Content-Type": "application/json"}
-    key = os.getenv("HARNESS_API_KEY")
     if key:
         headers["Authorization"] = "Bearer " + key
     request = urllib.request.Request(url, data=dump(payload).encode(), headers=headers)
     client = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
     try:
-        with client.open(request, timeout=180) as response:
-            body = json.load(response)
+        with client.open(request, timeout=timeout) as response:
+            body = json.loads(response.read(2_000_000))
     except urllib.error.HTTPError as exc:
         raise ValueError(f"内网对话端点返回 HTTP {exc.code}，本轮停止") from None
     except urllib.error.URLError:
@@ -97,9 +115,16 @@ def ask(info):
         answer = body["choices"][0]["message"]["content"].strip()
         if answer.startswith(("```json\n", "```\n")) and answer.endswith("```"):
             answer = answer.split("\n", 1)[1][:-3].strip()
-        return json.loads(answer), {"model": model, "usage": body.get("usage")}
+        usage = body.get("usage")
+        counts = {k: usage[k] for k in ("prompt_tokens", "completion_tokens", "total_tokens")
+                  if isinstance(usage, dict) and type(usage.get(k)) is int}
+        return json.loads(answer), {"model": model, "usage": counts}
     except (KeyError, TypeError, AttributeError, IndexError, ValueError):
         raise ValueError("模型响应缺少可解析的 JSON 提案，本轮停止") from None
+
+
+def ask(info):
+    return chat((ROOT / "references" / "proposer.md").read_text(encoding="utf-8"), info)
 
 
 def main():
@@ -112,6 +137,8 @@ def main():
     cli.add_argument("--rounds", type=int, default=1)
     cli.add_argument("--samples", type=int)
     args = cli.parse_args()
+    if args.command in ("auto", "step") and (args.work / "settings.json").exists():
+        cli.error("夜间目录请用 overnight.py 续跑，勿混用 step 或 auto")
     if args.command == "check":
         subprocess.run([sys.executable, str(ROOT / "scripts" / "verify.py")], cwd=PILOT, check=True)
         return
@@ -125,6 +152,18 @@ def main():
         cli.error("仅 step 需要 --proposal 文件")
     if args.command != "auto" and args.rounds != 1:
         cli.error("只有 auto 支持多轮")
+    if audit and (args.work / ".night.lock").exists():
+        import fcntl
+        with (args.work / ".night.lock").open("a") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                cli.error("夜跑尚未结束，请冻结版本后再独立复测")
+            return execute(args, count, audit)
+    return execute(args, count, audit)
+
+
+def execute(args, count, audit):
     for _ in range(args.rounds):
         parent, history = state(args.work, args.arm, args.backend)
         index = len(history) + 1

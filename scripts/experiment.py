@@ -67,7 +67,26 @@ def replay(arm, policies):
     return result
 
 
-def simulate(arm, policies, count, audit=False):
+def make_lift(arm):
+    import robosuite
+    return robosuite.make("Lift", robots=arm, has_renderer=False, has_offscreen_renderer=False,
+                          use_camera_obs=False, initialization_noise=None, hard_reset=False,
+                          seed=13, control_freq=20, reward_shaping=False)
+
+
+def select_view(view, picks, branches, poses):
+    # Choose a development pair, preferring regressions and opposite outcomes.
+    a = picks["candidate"]
+    for b in sorted(set(picks.values()) - {a}):
+        x, y = branches[a], branches[b]
+        priority = (4 * int(x["lifted"] < y["lifted"])
+                    + 2 * int(x["lifted"] != y["lifted"])
+                    + int(x["sampled_table_contact"] != y["sampled_table_contact"]))
+        if priority > view.get("priority", -1):
+            view.update(priority=priority, rows=[{**branches[h], "poses": poses[h]} for h in (a, b)])
+
+
+def simulate(arm, policies, count, audit=False, view=None):
     import numpy as np
     import robosuite
     import mujoco
@@ -76,9 +95,7 @@ def simulate(arm, policies, count, audit=False):
     # Disjoint ranges for development and single-use audits. Never sample the pilot.
     pool = range(1_000_000_000, 2_000_000_000) if audit else range(10_000, 1_000_000_000)
     seeds = random.SystemRandom().sample(pool, count)
-    env = robosuite.make("Lift", robots=arm, has_renderer=False, has_offscreen_renderer=False,
-                         use_camera_obs=False, initialization_noise=None, hard_reset=False,
-                         seed=13, control_freq=20, reward_shaping=False)
+    env = make_lift(arm)
     result = []
     try:
         versions = {"robosuite": robosuite.__version__, "mujoco": mujoco.__version__,
@@ -88,9 +105,12 @@ def simulate(arm, policies, count, audit=False):
             yaw = np.random.default_rng(seed).uniform(-np.pi, np.pi, size=3)[2]
             picks = {name: offset(rules, yaw) for name, rules in policies.items()}
             heights = sorted(set(picks.values()), reverse=bool(seed % 2))
-            branches = {h: episode(env, seed, h) for h in heights}
+            poses = {h: [] if view is not None else None for h in heights}
+            branches = {h: episode(env, seed, h, poses[h]) for h in heights}
             if any(r["yaw"] != yaw for r in branches.values()):
                 raise RuntimeError("配对初态校验失败")
+            if view is not None:
+                select_view(view, picks, branches, poses)
             result.append({"seed": seed, "selected_mm": picks, "branches": branches})
     finally:
         env.close()
@@ -118,13 +138,13 @@ def score(rows, name):
     return totals, cases
 
 
-def evaluate(arm, backend, parent, candidate, samples):
+def evaluate(arm, backend, parent, candidate, samples, view=None):
     policies = {"original": [], "parent": parent, "candidate": candidate,
                 "fixed_0_30": FIXED, "always_10": ALWAYS}
     if backend == "replay":
         rows, versions = replay(arm, policies), {"source": f"assets/pilot/{arm}.csv"}
     else:
-        rows, versions = simulate(arm, policies, samples, audit=(backend == "audit"))
+        rows, versions = simulate(arm, policies, samples, audit=(backend == "audit"), view=view)
     scores = {}
     counterexamples = []
     for name in policies:

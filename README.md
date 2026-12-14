@@ -2,7 +2,17 @@
 
 A portable agent skill for testing **when to apply a robot tool update**. The example uses robosuite Lift, a simulated arm and a square block. A model can propose a change to grasp height, inspect paired outcomes and revise the conditions for using that change.
 
-[中文技能说明](SKILL.md) · [运行指南](references/usage.md) · [实验记录](references/evidence.md) · [研究设计](references/research.md)
+[DSH 夜跑入口](START_DSH.md) · [中文技能说明](SKILL.md) · [运行指南](references/usage.md) · [实验记录](references/evidence.md) · [研究设计](references/research.md)
+
+## Run overnight
+
+For a resident DSH session, start with [START_DSH.md](START_DSH.md). Native subagents exchange files with a persistent Python runner. An alternative API mode uses parallel text proposals, an optional vision proposal from paired simulator frames, and a reviewer. The runner tests one candidate per round and records any local fallback. The default limits are eight hours or 300 rounds. A second development batch checks the target before stopping. The independent audit remains separate.
+
+Use Linux or macOS with Python 3.12 and the dependencies in requirements.txt. With a configured chat endpoint, run `NIGHT_MODE=team bash scripts/start_night.sh`. See [settings, stopping and resuming](references/overnight.md) for details. This experiment adjusts a conditional grasp-height rule. It does not fine-tune model weights.
+
+![One paired simulation, with descent, closure and lift at two heights](assets/smoke/vision-pair.jpg)
+
+In this selected [scripted development example](assets/smoke/vision-pair.json), the same initial cube pose led to a lift at 0 mm (top) and a missed lift at 10 mm (bottom). The image illustrates the input to the visual role.
 
 ## Try it offline
 

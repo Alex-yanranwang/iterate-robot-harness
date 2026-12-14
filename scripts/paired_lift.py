@@ -10,7 +10,7 @@ import numpy as np
 import robosuite
 
 
-def episode(env, seed, height_mm):
+def episode(env, seed, height_mm, snapshots=None):
     env.reset()
     rng = np.random.default_rng(seed)
     x, y = rng.uniform(-0.03, 0.03, size=2)
@@ -27,12 +27,14 @@ def episode(env, seed, height_mm):
     table_contact = False
     gripper = env.robots[0].gripper["right"]
     phases = [(0.10, -1, 24), (height, -1, 24), (height, 1, 12), (0.14, 1, 24)]
-    for offset, grip, duration in phases:
+    for phase, (offset, grip, duration) in enumerate(phases):
         target = goal + [0, 0, offset]
         for _ in range(duration):
             move = np.clip((target - obs["robot0_eef_pos"]) / 0.05, -1, 1)
             obs, reward, _, _ = env.step(np.r_[move, 0.0, 0.0, 0.0, grip])
             table_contact |= bool(env.check_contact(gripper, "table_collision"))
+        if snapshots is not None and phase > 0:
+            snapshots.append(env.sim.data.qpos.copy().tolist())
     return dict(seed=seed, x=x, y=y, yaw=yaw, z_start=goal[2], height_mm=height_mm,
                 lifted=int(reward > 0), z_final=obs["cube_pos"][2],
                 sampled_table_contact=int(table_contact))
